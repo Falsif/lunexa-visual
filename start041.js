@@ -8,14 +8,14 @@
  let error='',ready=false;
  function fail(e){
    error=String(e?.message||e).slice(0,240);
-   console.error('Lunexa 0.3.1',e);
+   console.error('Lunexa 0.4.1',e);
    b.textContent='⚠ Lunexa';
-   b.onclick=()=>alert('Lunexa 0.3.1\n'+error);
+   b.onclick=()=>alert('Lunexa 0.4.1\n'+error);
  }
- b.onclick=()=>alert('Lunexa 0.3.1 загружается…');
+ b.onclick=()=>alert('Lunexa 0.4.1 загружается…');
  const run=async()=>{
    try {
-     const api=await import('./story031.js');
+     const api=await import('./story041.js');
      for(let i=0;i<100&&!globalThis.SillyTavern?.getContext;i++)await new Promise(r=>setTimeout(r,200));
      if(!globalThis.SillyTavern?.getContext)throw Error('Интерфейс SillyTavern не загрузился за 20 секунд. Обнови вкладку.');
      api.mount();
