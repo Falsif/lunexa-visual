@@ -1,3 +1,8 @@
+// Filter only in the novel view. Preserve SillyTavern message indices.
+function storyText(m){
+  if(!m||m.is_system||(!m.is_user&&/^glassphone$/i.test(String(m.name||'').trim())))return '';
+  return String(m.mes??'').replace(/(?:<|&lt;)!--\s*tel\s*:[\s\S]*?(?:--(?:>|&gt;)|$)/gi,'').trim();
+}
 // Chat-scoped memory. Rebuild derived records after a swipe or edit.
 // No API call and no inference of private knowledge from another speaker's notes.
 const tidy=v=>String(v??'').replace(/[\r\n\t]+/g,' ').trim();
@@ -24,7 +29,8 @@ function extract(chat,roster,user){
   let listener='';
   for(const [i,m] of chat.entries()){
     if(!m||m.is_system)continue;
-    const s=String(m.mes||'').replace(/<think\b[^>]*>[\s\S]*?(?:<\/think>|$)/gi,'').trim();
+    const s=storyText(m).replace(/<think\b[^>]*>[\s\S]*?(?:<\/think>|$)/gi,'').trim();
+    if(!s)continue;
     if(!m.is_user){
       for(const match of s.matchAll(marker))add(match[1],match[2],i);
       for(const match of s.matchAll(/\[(?:Сводка|Summary)\s*[:|]\s*([^\]\n]{1,500})\]/giu))add('',match[1],i);
@@ -140,22 +146,63 @@ function direction(cfg,continuing){
     'При фактической смене места перед первым фрагментом новой сцены поставь отдельную строку [Место: название]. Не ставь её при упоминании или планах. Используй одно и то же название при возвращении. '+(names.length?'Свои локации: '+names.join(', '):'')
   ].join(' ');
 }
+// Split a line locally, before pagination. A named speaker is scoped to this line.
+function fragments(line,m){
+  const speech='(?:сказал|ответил|спросил|шепнул|прошептал|произн[её]с|добавил|заметил|проговорил|возразил|воскликнул|пробормотал|крикнул|продолжил|усмехнул|уточнил|промолвил)(?:а|и|ся|ась)?';
+  const verb=new RegExp('(?:^|\\s)'+speech+'(?=[\\s.,:!?…]|$)','iu');
+  const actor=/[А-ЯЁA-Z][а-яёa-z]+(?:-[А-ЯЁA-Z][а-яёa-z]+)?/u.source;
+  const attributed=s=>s.match(new RegExp('(?:^|\\s)'+speech+'\\s+('+actor+')(?=[\\s.,:!?…]|$)','u'))?.[1]
+    ||s.match(new RegExp('^('+actor+')\\s+(?:(?:тихо|громко|резко|мягко)\\s+)?'+speech+'(?=[\\s.,:!?…]|$)','u'))?.[1];
+  const named=line.match(/^\*{0,2}([\p{L}][\p{L} .’'–-]{0,39}):\*{0,2}\s*(.+)$/u);
+  const label=named&&!verb.test(named[1])?named[1].trim():'';
+  const raw=(label?named[2]:line).replace(/\*\*/g,'').trim();
+  const result=[];
+  const add=(s,n=false)=>{
+    const text=s.replace(/^\s*[-—–]\s+|^\s*[,;]\s*/u,'').trim();
+    if(text&&!/^[.,:;!?…—–-]+$/u.test(text))result.push({text,narrator:n});
+  };
+  if(/^(рассказчик|повествователь|narrator)$/iu.test(label))add(raw,true);
+  else {
+    const marked=raw.split(/(\*[^*]+\*|«[^»]+»|“[^”]+”|"[^"]+")/gu);
+    const quoted=marked.length>1&&(/^[«“"]/.test(raw)||verb.test(raw)||/[»”"]\s*[,!?…]?\s*[-—–]/u.test(raw)||/:\s*[«“"]/.test(raw));
+    const chunks=quoted?marked:raw.split(/(\*[^*]+\*)/gu);
+    for(const piece of chunks){
+      const v=piece.trim();
+      if(!v)continue;
+      if(/^\*.*\*$/u.test(v)){add(v.slice(1,-1),true);continue}
+      if(quoted&&/^[«“"]/.test(v)){add(v);continue}
+      if(quoted){add(v,true);continue}
+      const dash=/^[-—–]\s*/u;
+      const prose=v=>/^(?:он|она|они|его|её|ее|их|вдруг|тем временем|за окном|в комнате|в зале|на улице|поезд|солнце|ветер|дождь|вечер|ночь)\s/iu.test(v)||
+        /^[А-ЯЁ][а-яё-]+\s+(?:\p{L}+\s+){0,2}\p{L}{2,}(?:ла|лся|лась|ли|лись|л)(?=[\s,.!?…]|$)/u.test(v)||
+        /^(?:мир|рассказчик|narrator|story|world)(?:\s|$)|\bworld\b/iu.test(m.name||'')||verb.test(v);
+      const parts=v.replace(dash,'').split(/(?<=[.,!?:…])\s+[-—–]\s+/u);
+      if(parts.length>1){
+        let desc=!dash.test(v)&&!label&&(parts[0].endsWith(':')||(!verb.test(parts[1])&&prose(parts[0])&&/[.!?…]$/u.test(parts[0])));
+        for(const part of parts){add(part,desc);desc=!desc}
+        continue;
+      }
+      add(v,!label&&!m.is_user&&!dash.test(v)&&prose(v));
+    }
+  }
+  const inferred=result.filter(r=>r.narrator).map(r=>attributed(r.text)).find(Boolean);
+  const name=label||inferred||m.name||(m.is_user?'Вы':'Персонаж');
+  return result.map(r=>({...r,name:r.narrator?'Рассказчик':name,explicit:!r.narrator&&Boolean(label||inferred||/^[-—–«“"]/.test(raw))}));
+}
 function pages(chat) {
   const out=[];
   for(let i=0;i<chat.length;i++){
     const m=chat[i];
     if(!m || m.is_system)continue;
-    const text=shown(clean(m.mes)).trim();
+    const text=shown(clean(storyText(m))).trim();
     if(!text) continue;
     let place='';
     for(let part of text.replace(/(\[(?:место|локация|location)\s*:\s*[^\]\n]{1,80}\])/giu,'\n$1\n').split(/\n+/).map(s=>s.trim()).filter(Boolean)){
       const tag=part.match(/^\[?(?:место|локация|location)\s*:\s*([^\]]{1,80})\]?$/iu);
       if(tag){place=tag[1].trim();continue}
       if(/^\[(?:твой ход|ответ игрока|ход игрока|turn|wait)\]$/iu.test(part))continue;
-      const named=part.match(/^\*{0,2}([\p{L}][\p{L} .’'–-]{0,39}):\*{0,2}\s*(.+)$/u);
-      const narrator=(!named && /^\*[^*][\s\S]*\*$/.test(part)) || /^рассказчик$/i.test(named?.[1]||'');
-      const name=narrator?'Рассказчик':named?.[1]||m.name||(m.is_user?'Вы':'Персонаж');
-      part=(named?.[2]||part).replace(/\*{1,2}/g,'').trim();
+      for(const {name,narrator,explicit,text:fragment} of fragments(part,m)){
+      part=fragment;
       while(part.length){
         let end=part.length;
         if(end>205){
@@ -163,8 +210,9 @@ function pages(chat) {
           if(end<90)end=part.lastIndexOf(' ',200);
           if(end<1)end=200;
         }
-        out.push({index:i,name,text:part.slice(0,end),user:!!m.is_user,narrator,explicit:!!named,place});place='';
+        out.push({index:i,name,text:part.slice(0,end),user:!!m.is_user,narrator,explicit,place});place='';
         part=part.slice(end).trim();
+      }
       }
     }
   }
@@ -462,7 +510,7 @@ const html=`
  <div class="actions"><button id="export">Скачать</button><button id="import">Загрузить</button></div>
  <input type="file" accept=".json,application/json" id="json" hidden>
  <p>Коснись сцены, чтобы ускорить чтение. «Пауза» останавливает показ, «Авто» возобновляет. Для длинных фрагментов время увеличивается. Кнопки ответа появляются в конце сцены.</p>
- <small>Lunexa Visual Roleplay Engine · 0.4.1</small>
+ <small>Lunexa Visual Roleplay Engine · 0.4.2</small>
  </div></div></section></aside>
  <button id="reveal" hidden>Показать меню</button><div id="notice" hidden role="alert"></div>
 </main>`;
@@ -577,7 +625,7 @@ function buttons(){
   $('turn').hidden=!ready||!rows.length||!!last?.is_user;
   $('actions').hidden=!$('composer').hidden||(!ready&&!b);
   $('reply').hidden=!ready;
-  $('continue').hidden=!ready||!last||!!last.is_user||!!last.is_system;
+  $('continue').hidden=!ready||!last||!!last.is_user||!!last.is_system||rows.at(-1)?.index!==ctx().chat.length-1||!storyText(last);
   $('continue').disabled=$('continue').hidden;
   $('stop').hidden=!b;
   $('status').hidden=!b;
@@ -632,7 +680,7 @@ function refresh(){
   syncMemory();
   const previous=rows, next=pages(ctx().chat||[]);
   const pinned=pos>=previous.length-1;
-  const first=next.findIndex((p,i)=>p.text!==previous[i]?.text||p.name!==previous[i]?.name||p.place!==previous[i]?.place||p.narrator!==previous[i]?.narrator||p.user!==previous[i]?.user);
+  const first=next.findIndex((p,i)=>p.index!==previous[i]?.index||p.text!==previous[i]?.text||p.name!==previous[i]?.name||p.place!==previous[i]?.place||p.narrator!==previous[i]?.narrator||p.user!==previous[i]?.user);
   if(first<0&&previous.length===next.length){buttons();return}
   rows=next;
   let nextPos=pinned&&first>=0?first:pos;
@@ -736,7 +784,7 @@ async function send(text,redo=false){
         await new Promise(r=>setTimeout(r,350));
       }
     }else{
-      if(!c.chat.length||c.chat.at(-1).is_user||c.chat.at(-1).is_system)return;
+      if(!c.chat.length||rows.at(-1)?.index!==c.chat.length-1||!storyText(c.chat.at(-1))||c.chat.at(-1).is_user||c.chat.at(-1).is_system)return;
       if(redo){
         if(typeof c.generate!=='function')throw Error('Недоступно');
         prior.set(key,{index:c.chat.length-1,text:c.chat.at(-1).mes});
@@ -1200,6 +1248,6 @@ export function mount(){
 export async function launch(){
  try{await open()}catch(e){
    host.hidden=true;loading=false;session++;clearInterval(timer);clearGuide();
-   console.error(e);alert('Lunexa 0.4.1 · Ошибка открытия\n'+String(e.message||e).slice(0,220));
+   console.error(e);alert('Lunexa 0.4.2 · Ошибка открытия\n'+String(e.message||e).slice(0,220));
  }
 }

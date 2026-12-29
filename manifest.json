@@ -1,11 +1,11 @@
 {
   "display_name": "Lunexa · Визуальная новелла",
   "author": "LUNEXA",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "loading_order": 5,
   "requires": [],
   "optional": [],
   "dependencies": [],
   "auto_update": false,
-  "js": "start041.js"
+  "js": "start042.js"
 }
